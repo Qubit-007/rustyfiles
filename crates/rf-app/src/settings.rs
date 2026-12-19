@@ -2017,8 +2017,11 @@ pub struct Settings {
     /// With `dock_scroll_volume`, the wheel over a dock app's icon turns the system's overall volume instead of the app's own level,
     /// as the wheel over the volume symbol does (off; issue 3604).
     pub dock_scroll_volume_overall: bool,
-    /// How much the dock's icons grow under the pointer (off / subtle / full).
+    /// How much the dock's icons grow under the pointer (off / highlight / subtle / full).
     pub dock_magnify: DockMagnify,
+    /// Optional custom zoom slider value in tenths (`0` = 0.0 disabled, `10` = 1.0 half, `20` = 2.0 original full zoom).
+    /// `None` follows `dock_magnify`.
+    pub dock_magnify_zoom: Option<u8>,
     /// Resting the pointer on a running app's icon in the dock shows a preview of its windows (on; the dock itself is opt-in). Off: nothing.
     pub dock_hover_previews: bool,
     /// HyperIsland (notes/design/2026-12-13-hyperisland.md): the middle island grows upwards for a moment when the volume, the
@@ -2608,6 +2611,7 @@ impl Default for Settings {
             dock_scroll_volume: true,
             dock_scroll_volume_overall: false,
             dock_magnify: DockMagnify::Full,
+            dock_magnify_zoom: None,
             dock_hover_previews: true,
             dock_hyperisland: false,
             dock_preview_middle_close: false,
@@ -3223,6 +3227,35 @@ impl Settings {
     pub fn set_dock_maximized_backdrop(&mut self, mode: DockMaximizedBackdrop) {
         if mode.allowed_when_always(self.dock_backdrop_always) {
             self.dock_maximized_backdrop = mode;
+        }
+    }
+
+    /// Effective icon magnification strength combining `dock_magnify` and the optional zoom slider (`dock_magnify_zoom`).
+    pub fn dock_magnify_strength(&self) -> rf_win::dock::magnify::Strength {
+        use rf_win::dock::magnify::{Strength, ZOOM_MAX};
+        if matches!(self.dock_magnify, DockMagnify::Off | DockMagnify::Highlight) {
+            return Strength::Off;
+        }
+        match self.dock_magnify_zoom {
+            Some(0) => Strength::Off,
+            Some(level) => Strength::Zoom(level.min(ZOOM_MAX)),
+            None => self.dock_magnify.strength(),
+        }
+    }
+
+    /// Changes `dock_magnify` and clears any custom zoom slider override so the chosen preset applies right away.
+    pub fn set_dock_magnify(&mut self, mode: DockMagnify) {
+        self.dock_magnify = mode;
+        self.dock_magnify_zoom = None;
+    }
+
+    /// Sets the custom zoom slider value in tenths (`0` = disabled, `10` = half pop, `20` = original full zoom).
+    /// Raising the slider above `0` from `Off` or `Highlight` enables Mac-style magnification (`Full`).
+    pub fn set_dock_magnify_zoom(&mut self, level: u8) {
+        let clamped = level.min(rf_win::dock::magnify::ZOOM_MAX);
+        self.dock_magnify_zoom = Some(clamped);
+        if clamped > 0 && matches!(self.dock_magnify, DockMagnify::Off | DockMagnify::Highlight) {
+            self.dock_magnify = DockMagnify::Full;
         }
     }
 
@@ -4622,6 +4655,24 @@ dock_own_notifications = 3
         let s = Settings::parse_lenient("dock_magnify = \"huge\"\nshow_hidden = true\n").unwrap();
         assert_eq!(s.dock_magnify, DockMagnify::Full);
         assert!(s.show_hidden);
+        // the zoom slider: None follows the preset, 0 disables, 10 is half (1.275), 20 is original full (1.55)
+        let mut s = Settings::default();
+        assert_eq!(s.dock_magnify_zoom, None);
+        assert_eq!(s.dock_magnify_strength(), Strength::Full);
+        s.set_dock_magnify_zoom(10);
+        assert_eq!(s.dock_magnify_strength(), Strength::Zoom(10));
+        assert!((s.dock_magnify_strength().peak() - 1.275).abs() < 1e-6);
+        s.set_dock_magnify_zoom(0);
+        assert_eq!(s.dock_magnify_strength(), Strength::Off);
+        // raising from Highlight switches to Full magnification; Highlight keeps its plate while zoom stays at 0
+        s.set_dock_magnify(DockMagnify::Highlight);
+        assert_eq!(s.dock_magnify_zoom, None);
+        assert_eq!(s.dock_magnify_strength(), Strength::Off);
+        s.set_dock_magnify_zoom(0);
+        assert_eq!(s.dock_magnify, DockMagnify::Highlight);
+        s.set_dock_magnify_zoom(20);
+        assert_eq!(s.dock_magnify, DockMagnify::Full);
+        assert!((s.dock_magnify_strength().peak() - 1.55).abs() < 1e-6);
     }
 
     #[test]

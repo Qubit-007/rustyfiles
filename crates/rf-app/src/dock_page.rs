@@ -109,7 +109,9 @@ pub(crate) enum Control {
     Size(fn(&Settings) -> DockSizePref, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, DockSizePref)),
     /// Optional opacity override (`None` keeps shipped defaults: 100% opaque in solid mode, default HyperGlass tint in glass mode).
     Opacity(fn(&Settings) -> Option<u8>, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, Option<u8>)),
-    Magnify(fn(&Settings) -> DockMagnify, fn(&mut Settings, DockMagnify)),
+    Magnify(fn(&Settings) -> DockMagnify, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, DockMagnify)),
+    /// Zoom slider (`0..=20` in tenths: `0.0` disabled, `1.0` half pop, `2.0` original full zoom).
+    MagnifyZoom(fn(&Settings) -> Option<u8>, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, Option<u8>)),
     /// Backdrop behind the Dock when a window is maximised and space is reserved (a dropdown); the setter ties the entry to its field in the tests while the live control uses [`Settings::set_dock_maximized_backdrop`].
     MaximizedBackdrop(fn(&Settings) -> DockMaximizedBackdrop, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, DockMaximizedBackdrop)),
     /// Which dock shows which running app (a dropdown).
@@ -556,6 +558,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             t!("Simge büyütme"),
             Some(t!("Fare dock'un üzerindeyken simgeler Mac'teki gibi büyür: Hafif 1,25 katına, Tam 1,55 katına kadar.")),
             Control::Magnify(|s| s.dock_magnify, |s, v| s.dock_magnify = v),
+        ),
+        e(
+            "dock-magnify-zoom",
+            "dock_magnify_zoom",
+            General,
+            dock,
+            L::ZoomIn,
+            t!("Yakınlaştırma düzeyi"),
+            Some(t!("Simge büyüme miktarını ayarlar (0: kapalı, 1,0: yarı, 2,0: tam Mac tarzı). Vurgu modunu seçerek statik Windows tarzını kullanabilirsiniz.")),
+            Control::MagnifyZoom(|s| s.dock_magnify_zoom, |s, v| s.dock_magnify_zoom = v),
         ),
         e(
             "dock-lively",
@@ -1116,10 +1128,61 @@ pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElem
         .into_any_element()
 }
 
+/// Zoom slider value shown (`0..=20`, displayed as `0.0`..`2.0`).
+fn displayed_magnify_zoom_of(mode: DockMagnify, zoom: Option<u8>) -> u8 {
+    match zoom {
+        Some(v) => v.min(rf_win::dock::magnify::ZOOM_MAX),
+        None => match mode {
+            DockMagnify::Off | DockMagnify::Highlight => 0,
+            DockMagnify::Subtle => 9,
+            DockMagnify::Full => rf_win::dock::magnify::ZOOM_MAX,
+        },
+    }
+}
+
+fn displayed_magnify_zoom(s: &Settings) -> u8 {
+    displayed_magnify_zoom_of(s.dock_magnify, s.dock_magnify_zoom)
+}
+
+fn magnify_zoom_label(val: u8) -> String {
+    format!("{:.1}", val.min(rf_win::dock::magnify::ZOOM_MAX) as f32 / 10.0)
+}
+
+pub(crate) fn magnify_zoom_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    const DOCK_MAGNIFY_ZOOM_SLIDER_ID: usize = 10;
+    let val = displayed_magnify_zoom(s);
+    let spec = SliderSpec {
+        id: DOCK_MAGNIFY_ZOOM_SLIDER_ID,
+        max: rf_win::dock::magnify::ZOOM_MAX,
+        big: 5,
+        get: std::rc::Rc::new(|cx| displayed_magnify_zoom(cx.global::<Settings>())),
+        apply: std::rc::Rc::new(|v, cx| {
+            let v = v.min(rf_win::dock::magnify::ZOOM_MAX);
+            let cur = cx.global::<Settings>();
+            if cur.dock_magnify_zoom != Some(v) || (v > 0 && matches!(cur.dock_magnify, DockMagnify::Off | DockMagnify::Highlight)) {
+                settings::update_live(cx, |s| s.set_dock_magnify_zoom(v));
+            }
+        }),
+        release: None,
+    };
+    let slider = slider_for(spec, p, val, hg_focus(cx, DOCK_MAGNIFY_ZOOM_SLIDER_ID), slider_dragged(cx, DOCK_MAGNIFY_ZOOM_SLIDER_ID));
+    h_flex()
+        .gap_3()
+        .items_center()
+        .child(slider)
+        .child(div().w(px(36.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(magnify_zoom_label(val)))
+        .child(button("dock-magnify-zoom-reset", p, t!("Sıfırla"), |_, cx| {
+            if cx.global::<Settings>().dock_magnify_zoom.is_some() {
+                settings::update(cx, |s| s.dock_magnify_zoom = None);
+            }
+        }))
+        .into_any_element()
+}
+
 /// The page: the intro, then the sections. A control that needs the dock is drawn dimmed and inert, with a line that says why;
 /// it is never left out, so it is found by the search and the user sees where it is. `size_slider` is the size row's slider, built by
 /// the caller (it needs the app's focus handles); without one the row shows the value.
-pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>) -> Vec<AnyElement> {
+pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>, magnify_zoom_slider: Option<AnyElement>) -> Vec<AnyElement> {
     let shell_holds_dock = shell_holds_dock_on();
     let effective;
     let s = if shell_holds_dock && !s.dock_enabled {
@@ -1132,6 +1195,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
     let mut size_slider = size_slider;
     let mut side_card = side_card;
     let mut opacity_slider = opacity_slider;
+    let mut magnify_zoom_slider = magnify_zoom_slider;
     for (sec, rows) in grouped(&entries()) {
         crate::settings_view::part_at(out.len(), sec.sub());
         out.push(section(p, sec.title_at(s.dock_position)));
@@ -1144,6 +1208,8 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
                 size_slider.take()
             } else if matches!(e.control, Control::Opacity(..)) {
                 opacity_slider.take()
+            } else if matches!(e.control, Control::MagnifyZoom(..)) {
+                magnify_zoom_slider.take()
             } else {
                 None
             };
@@ -1216,7 +1282,7 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
         }
         _ => e.desc.map(str::to_string),
     };
-    let is_slider = matches!(e.control, Control::Size(..) | Control::Opacity(..));
+    let is_slider = matches!(e.control, Control::Size(..) | Control::Opacity(..) | Control::MagnifyZoom(..));
     let control = match slider {
         Some(slider) if is_slider && state != RowState::Inert => slider,
         // (the slider without its widget, as in a test, shows the value)
@@ -1404,8 +1470,8 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
             sw(e.id, p, get(s), set)
         }
         // (the slider is built by the caller and handed to `page`; with none the row shows the value)
-        Control::Size(..) | Control::Opacity(..) => inert_control(p, s, e),
-        Control::Magnify(get, set) => dropdown(e.id, p, get(s), magnify_choices(), set),
+        Control::Size(..) | Control::Opacity(..) | Control::MagnifyZoom(..) => inert_control(p, s, e),
+        Control::Magnify(get, _) => dropdown(e.id, p, get(s), magnify_choices(), Settings::set_dock_magnify),
         Control::MaximizedBackdrop(get, _) => {
             let always = s.dock_backdrop_always;
             dropdown_with_disabled(
@@ -1594,6 +1660,7 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         }
         Control::Size(get, _) => label(get(s).percent_text(crate::i18n::is_tr())),
         Control::Opacity(get, _) => label(format!("{}%", displayed_opacity_of(s, get(s)))),
+        Control::MagnifyZoom(get, _) => label(magnify_zoom_label(displayed_magnify_zoom_of(s.dock_magnify, get(s)))),
         Control::Magnify(get, _) => label(magnify_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::MaximizedBackdrop(get, _) => label(maximized_backdrop_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Pick(get, _, choices) => label(choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_else(|| get(s).to_string())),
@@ -1732,7 +1799,7 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_text_color", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_start_grow"]);
+        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_text_color", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_magnify_zoom", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_start_grow"]);
         assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_main_only", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_win_search", "shell_clip_panel", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_compact_when_thin", "dock_window_titles", "dock_window_title_size", "dock_apps_where", "dock_pins_main_only", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_running_divider", "dock_recent_apps", "dock_app_badges", "dock_ignored_apps"]);
         assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds", "dock_clock_hide_date", "dock_language_hint"]);
@@ -1802,6 +1869,7 @@ mod tests {
             Control::Switch(get, set) => set(s, !get(s)),
             Control::Size(get, set) => set(s, DockSizePref::at_position((get(s).position() + 1) % (rf_win::dock::size_live::POSITIONS + 1))),
             Control::Opacity(get, set) => set(s, Some(match get(s) { Some(v) => (v + 10) % 101, None => 70 })),
+            Control::MagnifyZoom(get, set) => set(s, Some(match get(s) { Some(v) => (v + 5) % 21, None => 10 })),
             Control::Magnify(get, set) => set(s, magnify_choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
             Control::MaximizedBackdrop(get, set) => set(s, maximized_backdrop_choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
             Control::Pick(get, set, choices) => set(s, choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
@@ -1965,9 +2033,9 @@ mod tests {
         let sections = grouped(&all).len();
         let extras = usize::from(parts::held_off_line(&s).is_some()) + crate::dock::weather_card::cards(&p, &s).len() + 2;
         let ungrouped = 1 + sections + all.len() + extras;
-        assert_eq!(page(&p, &s, None, None, None).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
+        assert_eq!(page(&p, &s, None, None, None, None).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
         let off = Settings { dock_enabled: false, ..Default::default() };
         let off_extras = usize::from(parts::held_off_line(&off).is_some()) + crate::dock::weather_card::cards(&p, &off).len() + 2;
-        assert_eq!(page(&p, &off, None, None, None).len(), 1 + sections + all.len() + off_extras);
+        assert_eq!(page(&p, &off, None, None, None, None).len(), 1 + sections + all.len() + off_extras);
     }
 }

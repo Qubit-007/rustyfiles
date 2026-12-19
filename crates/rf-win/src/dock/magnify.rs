@@ -23,13 +23,18 @@ pub const FADE_MS: u32 = 160;
 /// The least gap two items are squeezed to when the dock has no more room to widen.
 pub const MIN_GAP: f32 = 2.0;
 
-/// How much the icon under the pointer grows (Settings: off / subtle / full).
+/// Maximum value of the zoom slider (in tenths: `0` = 0.0 disabled, `10` = 1.0 half pop, `20` = 2.0 original full zoom).
+pub const ZOOM_MAX: u8 = 20;
+
+/// How much the icon under the pointer grows (Settings: off / subtle / full / zoom slider).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Strength {
     Off,
     Subtle,
     #[default]
     Full,
+    /// Custom zoom level in tenths from `0` (`1.0`, disabled) to [`ZOOM_MAX`] (`1.55`, original full zoom).
+    Zoom(u8),
 }
 
 impl Strength {
@@ -39,6 +44,10 @@ impl Strength {
             Strength::Off => 1.0,
             Strength::Subtle => 1.25,
             Strength::Full => 1.55,
+            Strength::Zoom(level) => {
+                let clamped = if level > ZOOM_MAX { ZOOM_MAX } else { level };
+                1.0 + 0.55 * (clamped as f32 / ZOOM_MAX as f32)
+            }
         }
     }
 }
@@ -330,9 +339,14 @@ mod tests {
         assert_eq!(Strength::Subtle.peak(), 1.25);
         assert_eq!(Strength::Full.peak(), 1.55);
         assert_eq!(Strength::default(), Strength::Full);
+        assert_eq!(Strength::Zoom(0).peak(), 1.0);
+        assert!((Strength::Zoom(10).peak() - 1.275).abs() < 1e-6);
+        assert!((Strength::Zoom(20).peak() - 1.55).abs() < 1e-6);
+        assert_eq!(Strength::Zoom(99).peak(), Strength::Zoom(ZOOM_MAX).peak(), "clamped to ZOOM_MAX");
         assert_eq!(factor(0.0, Strength::Full, 1.0), 1.55);
         assert_eq!(factor(0.0, Strength::Full, 0.0), 1.0, "bell at height 0: rest");
         assert_eq!(factor(0.0, Strength::Off, 1.0), 1.0);
+        assert_eq!(factor(0.0, Strength::Zoom(0), 1.0), 1.0);
         assert!((factor(0.0, Strength::Subtle, 0.5) - 1.125).abs() < 1e-6);
         assert_eq!(factor(10.0, Strength::Full, 7.0), factor(10.0, Strength::Full, 1.0), "presence is cut to 0..1");
     }

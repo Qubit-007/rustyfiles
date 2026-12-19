@@ -2360,6 +2360,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Simge büyütme", "Icon magnification"),
     ("Highlight", "Highlight"),
     ("Fare dock'un üzerindeyken simgeler Mac'teki gibi büyür: Hafif 1,25 katına, Tam 1,55 katına kadar.", "With the pointer over the dock the icons grow like the Mac's dock: Subtle up to 1.25 times, Full up to 1.55 times."),
+    ("Yakınlaştırma düzeyi", "Magnification zoom"),
+    ("Simge büyüme miktarını ayarlar (0: kapalı, 1,0: yarı, 2,0: tam Mac tarzı). Vurgu modunu seçerek statik Windows tarzını kullanabilirsiniz.", "Sets how much icons pop on hover (0: off, 1.0: half, 2.0: full Mac style). Choose Highlight above for static Windows style."),
     ("Hafif", "Subtle"),
     ("Tam", "Full"),
     ("Salt okunur önizleme", "Read-only preview"),

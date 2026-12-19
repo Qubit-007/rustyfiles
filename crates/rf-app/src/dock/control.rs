@@ -134,6 +134,7 @@ pub struct Keys {
     /// Frost, tint, refraction, saturation.
     pub look: [u8; 4],
     pub magnify: crate::settings::DockMagnify,
+    pub magnify_zoom: Option<u8>,
     pub animations: crate::settings::AnimPref,
     /// Whether the logo and the search field open our own Start panel, and the right island's symbols our own control centre: the dock
     /// reads both from the file when it opens a panel, so a switch in Settings must reach it.
@@ -244,6 +245,7 @@ impl Keys {
             weather_location: s.dock_weather_location,
             look: [s.hg_frost, s.hg_tint, s.hg_refraction, s.hg_saturation],
             magnify: s.dock_magnify,
+            magnify_zoom: s.dock_magnify_zoom,
             animations: s.animations,
             own_start: s.dock_own_start,
             own_control_centre: s.dock_own_control_centre,
@@ -524,6 +526,7 @@ pub struct MenuSettings {
     lock_icons: bool,
     labels: bool,
     magnify: crate::settings::DockMagnify,
+    magnify_zoom: Option<u8>,
     hide_recycle_bin: bool,
     hide_downloads: bool,
     show_task_manager: bool,
@@ -541,6 +544,7 @@ impl MenuSettings {
             lock_icons: s.dock_lock_icons,
             labels: s.dock_labels,
             magnify: s.dock_magnify,
+            magnify_zoom: s.dock_magnify_zoom,
             hide_recycle_bin: s.dock_hide_recycle_bin,
             hide_downloads: s.dock_hide_downloads,
             show_task_manager: s.dock_show_task_manager,
@@ -557,6 +561,7 @@ impl MenuSettings {
         s.dock_lock_icons = self.lock_icons;
         s.dock_labels = self.labels;
         s.dock_magnify = self.magnify;
+        s.dock_magnify_zoom = self.magnify_zoom;
         s.dock_hide_recycle_bin = self.hide_recycle_bin;
         s.dock_hide_downloads = self.hide_downloads;
         s.dock_show_task_manager = self.show_task_manager;
@@ -665,7 +670,7 @@ mod tests {
     }
 
     fn keys(reserve: bool, city: &str) -> Keys {
-        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, volume_mixer: false, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, tray_all_icons: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, apps_left: false, left_centre: None, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, window_titles: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, app_theme: None, start_recommended: true, power_skip_confirmation: false, start_app_overview: false, start_grow: true, start_size: 100, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new(), false, false), shell: [false; 6], corner_radius: 24, preview_size: 100, desktop_live_wallpaper: false, cursor_blur: (false, rf_win::cursor_blur::Params::default().opacity, rf_win::cursor_blur::Params::default().length, rf_win::cursor_blur::Params::default().min_speed, rf_win::cursor_blur::Params::default().hide, false), icon_shadow: false, keep_thin_on_hover: false, window_title_size: crate::settings::DOCK_WINDOW_TITLE_SIZE, clock_hide_date: false, text_color: String::new(), pins_main_only: false }
+        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, magnify_zoom: None, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, volume_mixer: false, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, tray_all_icons: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, apps_left: false, left_centre: None, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, window_titles: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, app_theme: None, start_recommended: true, power_skip_confirmation: false, start_app_overview: false, start_grow: true, start_size: 100, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new(), false, false), shell: [false; 6], corner_radius: 24, preview_size: 100, desktop_live_wallpaper: false, cursor_blur: (false, rf_win::cursor_blur::Params::default().opacity, rf_win::cursor_blur::Params::default().length, rf_win::cursor_blur::Params::default().min_speed, rf_win::cursor_blur::Params::default().hide, false), icon_shadow: false, keep_thin_on_hover: false, window_title_size: crate::settings::DOCK_WINDOW_TITLE_SIZE, clock_hide_date: false, text_color: String::new(), pins_main_only: false }
     }
 
     #[test]

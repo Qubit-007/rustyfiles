@@ -206,12 +206,16 @@ pub mod dock_page {
     pub(crate) fn opacity_slider(_p: &crate::theme::Palette, _s: &crate::settings::Settings, _cx: &mut App) -> AnyElement {
         div().into_any_element()
     }
+    pub(crate) fn magnify_zoom_slider(_p: &crate::theme::Palette, _s: &crate::settings::Settings, _cx: &mut App) -> AnyElement {
+        div().into_any_element()
+    }
     pub fn page(
         _p: &crate::theme::Palette,
         _s: &crate::settings::Settings,
         _size_slider: Option<AnyElement>,
         _side_card: Option<AnyElement>,
         _opacity_slider: Option<AnyElement>,
+        _magnify_zoom_slider: Option<AnyElement>,
     ) -> Vec<AnyElement> {
         Vec::new()
     }

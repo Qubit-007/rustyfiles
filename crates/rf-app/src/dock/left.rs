@@ -260,7 +260,7 @@ impl LeftIsland {
     }
 
     fn sync_hover_grow(&mut self, cx: &App) {
-        let grow = cx.try_global::<crate::settings::Settings>().is_none_or(|s| start_hover_grows(s.dock_magnify));
+        let grow = cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_magnify_strength() != rf_win::dock::magnify::Strength::Off);
         self.button.set_hover_grow(grow, self.now_ms(), crate::settings::animations());
     }
 
@@ -544,6 +544,7 @@ fn own_start(cx: &App) -> bool {
 }
 
 /// Whether hovering the Start logo grows it: follows the dock's magnification strength so both `Off` and `Highlight` keep it still (#3368).
+#[cfg(test)]
 fn start_hover_grows(magnify: crate::settings::DockMagnify) -> bool {
     magnify.strength() != rf_win::dock::magnify::Strength::Off
 }
