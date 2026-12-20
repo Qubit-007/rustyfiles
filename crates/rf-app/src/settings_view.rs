@@ -4641,7 +4641,7 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             p,
             L::MousePointer,
             t!("Dokunmatik yüzey hareketleriyle gezin"),
-            Some(t!("Üç parmakla sola kaydır sonraki, sağa kaydır önceki sekmeye geçer. Dört parmakla sağa kaydır geri, sola kaydır ileri gider. Yalnızca rustyfiles öndeyken çalışır. İkili işlemi önlemek için Windows'un aynı hareketlerini 'Hiçbir şey' olarak ayarlayın.")),
+            Some(t!("Üç parmakla sola/sağa kaydırınca pencere değiştirici (Alt+Tab) açılır; parmaklarınızı kaydırarak seçip bırakınca geçiş yapılır. Üç parmakla aşağı kaydırınca masaüstü gösterilir. Dört parmakla sağa kaydır geri, sola kaydır ileri gider. İkili işlemi önlemek için Windows'un aynı hareketlerini 'Hiçbir şey' olarak ayarlayın.")),
             sw("touchpad-navigation", p, s.touchpad_nav_gestures, |s, v| s.touchpad_nav_gestures = v),
         ),
         card(

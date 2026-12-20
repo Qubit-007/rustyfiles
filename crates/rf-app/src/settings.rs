@@ -1631,7 +1631,7 @@ pub struct Settings {
     /// A touchpad pinch over the list changes the item size, as Ctrl+wheel does (issue 2858). Off by default: a new input gesture
     /// its own switch. Explorer does this with a pinch too.
     pub pinch_zoom: bool,
-    /// Three-finger horizontal swipes switch tabs; four-finger swipes navigate back and forward. Off by default.
+    /// Three-finger horizontal swipes open the window switcher (Alt+Tab); four-finger swipes navigate back and forward in RustyFiles. Off by default.
     pub touchpad_nav_gestures: bool,
     /// Home's recent list also shows the files that arrived lately: new in Downloads, or copied onto this PC (issue 421); off, only
     /// what was opened (issue 563).
@@ -3341,10 +3341,6 @@ impl Settings {
         );
         crate::quick_search::sync(self);
         crate::usb_hotkey::sync(self);
-        #[cfg(windows)]
-        if !crate::background::side_process() && !crate::background::one_shot() {
-            rf_win::touchpad_nav::set_enabled(self.touchpad_nav_gestures);
-        }
         // (the system's own short date and time for the "System" style and older dates, issue 59; set once)
         rf_core::format::set_system_format(rf_win::datefmt::short_date_time);
         rf_core::format::set_system_date(rf_win::datefmt::short_date);

@@ -1,95 +1,152 @@
 //! Precision Touchpad navigation gestures, with HID report decoding adapted from Touch's
 //! gesture engine (see `THIRD_PARTY_NOTICES.md`).
+//!
+//! * Three-finger horizontal swipe: opens the window switcher, steps through windows while
+//!   fingers keep sliding left/right, and switches to the highlighted window when lifted.
+//! * Three-finger vertical swipe down: toggles Show Desktop.
+//! * Four-finger horizontal swipe: navigates back/forward inside a foreground `rustyfiles.exe` window.
 
 use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 
 use windows::Win32::Devices::HumanInterfaceDevice::{
     HIDP_CAPS, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, HidP_GetCaps, HidP_GetSpecificValueCaps, HidP_GetUsages, HidP_GetUsageValue,
     HidP_Input, PHIDP_PREPARSED_DATA,
 };
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::Input::{
     GetRawInputData, GetRawInputDeviceInfoW, HRAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDI_DEVICENAME, RIDI_PREPARSEDDATA, RID_INPUT,
-    RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIM_TYPEHID, RegisterRawInputDevices,
+    RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEHID, RegisterRawInputDevices,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
-    VK_CONTROL, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT, VK_TAB,
+    VK_LEFT, VK_MENU, VK_RIGHT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowLongPtrW,
-    GetWindowThreadProcessId, GWLP_USERDATA, IsWindow, MSG, PostQuitMessage, RegisterClassW, SetWindowLongPtrW, TranslateMessage, WM_CLOSE,
-    WM_DESTROY, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WNDCLASSW, GIDC_REMOVAL,
+    GetWindowThreadProcessId, GIDC_REMOVAL, GWLP_USERDATA, HWND_MESSAGE, IsWindow, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetWindowLongPtrW, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WNDCLASSW,
 };
 use windows::core::w;
 
+/// Minimum horizontal travel (mm) to open the switcher or trigger back/forward.
 const SWIPE_DISTANCE_MM: f64 = 12.0;
+/// Additional horizontal travel (mm) per window step while 3 fingers remain on the touchpad.
+const SWIPE_STEP_MM: f64 = 12.0;
 const HID_USAGE_PAGE_DIGITIZERS: u16 = 0x0d;
 const HID_USAGE_TOUCH_PAD: u16 = 5;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static SINK_HWND: AtomicIsize = AtomicIsize::new(0);
 static THREAD: std::sync::OnceLock<parking_lot::Mutex<Option<std::thread::JoinHandle<()>>>> = std::sync::OnceLock::new();
+static HANDLER: std::sync::OnceLock<parking_lot::Mutex<Option<Box<dyn Fn(GestureEvent) + Send + Sync>>>> = std::sync::OnceLock::new();
 
+/// Events emitted by the touchpad gesture recognizer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Navigation {
-    NextTab,
-    PreviousTab,
+pub enum GestureEvent {
+    /// Three-finger horizontal swipe crossed the opening threshold (`backwards`: left swipe).
+    SwitcherOpen { backwards: bool },
+    /// Three-finger swipe continued past another step threshold (`backwards`: left step).
+    SwitcherStep { backwards: bool },
+    /// Fingers lifted after opening the switcher: activate the highlighted window.
+    SwitcherChoose,
+    /// Three-finger swipe down: toggle Show Desktop.
+    ShowDesktop,
+    /// Four-finger swipe right in a RustyFiles window.
     Back,
+    /// Four-finger swipe left in a RustyFiles window.
     Forward,
 }
 
 #[derive(Default)]
 struct SwipeRecognizer {
     fingers: usize,
-    start: Option<(f64, f64)>,
-    fired: bool,
+    anchor: Option<(f64, f64)>,
+    switcher_open: bool,
+    vertical_fired: bool,
+    nav_fired: bool,
 }
 
 impl SwipeRecognizer {
-    fn on_frame(&mut self, frame: &Frame) -> Option<Navigation> {
-        if frame.button || frame.touching.is_empty() || !matches!(frame.touching.len(), 3 | 4) {
+    fn reset_all(&mut self) -> Option<GestureEvent> {
+        let choose = self.switcher_open;
+        *self = Self::default();
+        choose.then_some(GestureEvent::SwitcherChoose)
+    }
+
+    fn on_frame(&mut self, frame: &Frame) -> Option<GestureEvent> {
+        if frame.touching.is_empty() {
+            return self.reset_all();
+        }
+        if frame.button {
+            return self.reset_all();
+        }
+
+        let fingers = frame.touching.len();
+        // While the switcher is open from a 3-finger gesture, ignore transient 2/1-finger frames as
+        // fingers lift so we commit cleanly once the hand leaves the pad (or if the user lifts below 3).
+        if self.switcher_open && fingers < 3 {
+            return None;
+        }
+        if !matches!(fingers, 3 | 4) {
             *self = Self::default();
             return None;
         }
 
-        let fingers = frame.touching.len();
         let center = (
             frame.touching.iter().map(|p| p.x).sum::<f64>() / fingers as f64,
             frame.touching.iter().map(|p| p.y).sum::<f64>() / fingers as f64,
         );
         if self.fingers != fingers {
+            if self.switcher_open && fingers != 3 {
+                return self.reset_all();
+            }
             self.fingers = fingers;
-            self.start = Some(center);
-            self.fired = false;
-            return None;
-        }
-        if self.fired {
+            self.anchor = Some(center);
+            self.vertical_fired = false;
+            self.nav_fired = false;
             return None;
         }
 
-        let Some((x, y)) = self.start else {
-            self.start = Some(center);
+        let Some((x, y)) = self.anchor else {
+            self.anchor = Some(center);
             return None;
         };
         let dx = center.0 - x;
         let dy = center.1 - y;
-        if dx.abs() < SWIPE_DISTANCE_MM || dx.abs() <= 1.5 * dy.abs() {
-            return None;
+
+        if fingers == 3 {
+            if !self.switcher_open {
+                if self.vertical_fired {
+                    return None;
+                }
+                if dy >= SWIPE_DISTANCE_MM && dy > 1.5 * dx.abs() {
+                    self.vertical_fired = true;
+                    return Some(GestureEvent::ShowDesktop);
+                }
+                if dx.abs() < SWIPE_DISTANCE_MM || dx.abs() <= 1.5 * dy.abs() {
+                    return None;
+                }
+                self.switcher_open = true;
+                self.anchor = Some(center);
+                return Some(GestureEvent::SwitcherOpen { backwards: dx < 0.0 });
+            }
+            if dx.abs() < SWIPE_STEP_MM || dx.abs() <= dy.abs() {
+                return None;
+            }
+            self.anchor = Some(center);
+            return Some(GestureEvent::SwitcherStep { backwards: dx < 0.0 });
         }
 
-        self.fired = true;
-        match (fingers, dx.is_sign_positive()) {
-            (3, true) => Some(Navigation::PreviousTab),
-            (3, false) => Some(Navigation::NextTab),
-            (4, true) => Some(Navigation::Back),
-            (4, false) => Some(Navigation::Forward),
-            _ => None,
+        if self.nav_fired || dx.abs() < SWIPE_DISTANCE_MM || dx.abs() <= 1.5 * dy.abs() {
+            return None;
         }
+        self.nav_fired = true;
+        Some(if dx.is_sign_positive() { GestureEvent::Back } else { GestureEvent::Forward })
     }
 }
 
@@ -116,15 +173,21 @@ struct State {
 }
 
 impl State {
+    fn reset_recognizer(&mut self) {
+        if let Some(ev) = self.recognizer.reset_all() {
+            emit(ev);
+        }
+    }
+
     unsafe fn raw(&mut self, handle: HRAWINPUT) {
         let generation = GENERATION.load(Ordering::Acquire);
         if self.generation != generation {
-            self.recognizer = SwipeRecognizer::default();
+            self.reset_recognizer();
             self.generation = generation;
         }
         if !ENABLED.load(Ordering::Acquire) {
             if self.enabled {
-                self.recognizer = SwipeRecognizer::default();
+                self.reset_recognizer();
                 self.enabled = false;
             }
             return;
@@ -167,13 +230,14 @@ impl State {
             return;
         }
         if self.current_device != Some(key) {
-            self.recognizer = SwipeRecognizer::default();
+            self.reset_recognizer();
             self.current_device = Some(key);
         }
 
         let bytes = unsafe { std::slice::from_raw_parts_mut(self.raw_buffer.as_mut_ptr().cast::<u8>(), size as usize) };
+        let payload_offset = header_size as usize + 8;
         let Some(report_size_bytes) = bytes.get(header_size as usize..header_size as usize + 4) else { return };
-        let Some(count_bytes) = bytes.get(header_size as usize + 4..header_size as usize + 8) else { return };
+        let Some(count_bytes) = bytes.get(header_size as usize + 4..payload_offset) else { return };
         let (Ok(report_size_bytes), Ok(count_bytes)) =
             (<[u8; 4]>::try_from(report_size_bytes), <[u8; 4]>::try_from(count_bytes))
         else {
@@ -181,18 +245,30 @@ impl State {
         };
         let report_size = u32::from_ne_bytes(report_size_bytes) as usize;
         let count = u32::from_ne_bytes(count_bytes) as usize;
-        if report_size == 0 || count > bytes.len() / report_size {
+        let payload_len = bytes.len().saturating_sub(payload_offset);
+        if report_size == 0 || count > payload_len / report_size {
             return;
         }
         for i in 0..count {
-            let offset = header_size as usize + 8 + i * report_size;
+            let offset = payload_offset + i * report_size;
             let Some(report) = bytes.get_mut(offset..offset + report_size) else { continue };
             let Some(device) = self.devices.get_mut(&key) else { return };
             if let Some(frame) = unsafe { device.report(report) } {
-                if let Some(action) = self.recognizer.on_frame(&frame) {
-                    run_navigation(action);
+                if let Some(event) = self.recognizer.on_frame(&frame) {
+                    match event {
+                        GestureEvent::Back | GestureEvent::Forward => run_browser_nav(event),
+                        _ => emit(event),
+                    }
                 }
             }
+        }
+    }
+}
+
+fn emit(event: GestureEvent) {
+    if let Some(lock) = HANDLER.get() {
+        if let Some(cb) = lock.lock().as_ref() {
+            cb(event);
         }
     }
 }
@@ -308,7 +384,8 @@ impl Device {
         let mm = if physical > 0.0 {
             physical * 10f64.powi(exponent) * if cap.Units & 15 == 3 { 25.4 } else { 10.0 }
         } else {
-            logical
+            // Fall back to a typical 100 mm pad width when the descriptor omits physical size.
+            100.0
         };
         Ok((mm, mm / logical, cap.LogicalMin as f64))
     }
@@ -352,10 +429,17 @@ impl Device {
         (usages, (count as usize).min(usages.len()))
     }
 
+    fn abort_frame(&mut self) {
+        self.pending.clear();
+        self.expected = 0;
+        self.button = false;
+    }
+
     unsafe fn report(&mut self, report: &mut [u8]) -> Option<Frame> {
         let count = unsafe { self.value(13, 0, 0x54, report) }? as usize;
         if count > 0 {
             if count > 32 {
+                self.abort_frame();
                 return None;
             }
             self.pending.clear();
@@ -375,10 +459,19 @@ impl Device {
             }
             let (usages, count) = unsafe { self.usages(13, link, report) };
             let touching = usages[..count].contains(&0x42);
+            let (Some(id), Some(x), Some(y)) = (
+                if touching { unsafe { self.value(13, link, 0x51, report) } } else { Some(u32::MAX) },
+                unsafe { self.value(1, link, 0x30, report) },
+                unsafe { self.value(1, link, 0x31, report) },
+            ) else {
+                // Reset continuation state so a partial packet cannot corrupt subsequent frames.
+                self.abort_frame();
+                return None;
+            };
             self.pending.push(Contact {
-                id: if touching { unsafe { self.value(13, link, 0x51, report) }? } else { u32::MAX },
-                x: (unsafe { self.value(1, link, 0x30, report) }? as f64 - self.min_x) * self.scale_x,
-                y: (unsafe { self.value(1, link, 0x31, report) }? as f64 - self.min_y) * self.scale_y,
+                id,
+                x: (x as f64 - self.min_x) * self.scale_x,
+                y: (y as f64 - self.min_y) * self.scale_y,
             });
         }
         if self.pending.len() < self.expected {
@@ -393,24 +486,42 @@ impl Device {
     }
 }
 
-fn run_navigation(action: Navigation) {
+fn foreground_is_rustyfiles() -> bool {
     let foreground = unsafe { GetForegroundWindow() };
     if foreground.is_invalid() {
-        return;
+        return false;
     }
     let mut process_id = 0;
     unsafe {
         GetWindowThreadProcessId(foreground, Some(&mut process_id));
     }
-    if process_id != unsafe { GetCurrentProcessId() } {
+    if process_id == 0 {
+        return false;
+    }
+    let Ok(proc_handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) }) else {
+        return false;
+    };
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(proc_handle, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok();
+    unsafe {
+        let _ = CloseHandle(proc_handle);
+    }
+    if !ok {
+        return false;
+    }
+    let path = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
+    path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case("rustyfiles.exe"))
+}
+
+fn run_browser_nav(event: GestureEvent) {
+    if !foreground_is_rustyfiles() {
         return;
     }
-
-    let (modifiers, key) = match action {
-        Navigation::NextTab => (&[VK_CONTROL][..], VK_TAB),
-        Navigation::PreviousTab => (&[VK_CONTROL, VK_SHIFT][..], VK_TAB),
-        Navigation::Back => (&[VK_MENU][..], VK_LEFT),
-        Navigation::Forward => (&[VK_MENU][..], VK_RIGHT),
+    let key = match event {
+        GestureEvent::Back => VK_LEFT,
+        GestureEvent::Forward => VK_RIGHT,
+        _ => return,
     };
     let input = |key: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
@@ -425,16 +536,10 @@ fn run_navigation(action: Navigation) {
             },
         },
     };
-    let mut inputs: Vec<INPUT> = modifiers.iter().copied().map(|modifier| input(modifier, false)).collect();
-    inputs.push(input(key, false));
-    inputs.push(input(key, true));
-    inputs.extend(modifiers.iter().rev().copied().map(|modifier| input(modifier, true)));
+    let inputs = [input(VK_MENU, false), input(key, false), input(key, true), input(VK_MENU, true)];
     let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
     if sent != inputs.len() as u32 {
-        let releases: Vec<INPUT> = std::iter::once(key)
-            .chain(modifiers.iter().rev().copied())
-            .map(|key| input(key, true))
-            .collect();
+        let releases = [input(key, true), input(VK_MENU, true)];
         unsafe {
             SendInput(&releases, size_of::<INPUT>() as i32);
         }
@@ -455,7 +560,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                 (*state).devices.remove(&device);
                 (*state).failed_devices.remove(&device);
                 if (*state).current_device == Some(device) {
-                    (*state).recognizer = SwipeRecognizer::default();
+                    (*state).reset_recognizer();
                     (*state).current_device = None;
                 }
             }
@@ -488,7 +593,7 @@ fn input_thread() {
         RegisterClassW(&window_class);
     }
     let hwnd = match unsafe {
-        CreateWindowExW(Default::default(), class, w!(""), Default::default(), 0, 0, 0, 0, None, None, Some(instance.into()), None)
+        CreateWindowExW(Default::default(), class, w!(""), Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(instance.into()), None)
     } {
         Ok(hwnd) => hwnd,
         Err(error) => {
@@ -496,6 +601,7 @@ fn input_thread() {
             return;
         }
     };
+    SINK_HWND.store(hwnd.0 as isize, Ordering::Release);
 
     let mut state = Box::new(State {
         devices: HashMap::new(),
@@ -517,7 +623,9 @@ fn input_thread() {
     };
     if let Err(error) = unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) } {
         log::error!("touchpad navigation: could not register for touchpad input: {error}");
+        SINK_HWND.store(0, Ordering::Release);
         unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(hwnd);
         }
         return;
@@ -530,24 +638,47 @@ fn input_thread() {
             DispatchMessageW(&message);
         }
     }
+    let remove = RAWINPUTDEVICE {
+        usUsagePage: HID_USAGE_PAGE_DIGITIZERS,
+        usUsage: HID_USAGE_TOUCH_PAD,
+        dwFlags: RIDEV_REMOVE,
+        hwndTarget: HWND::default(),
+    };
     unsafe {
+        let _ = RegisterRawInputDevices(&[remove], size_of::<RAWINPUTDEVICE>() as u32);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        SINK_HWND.store(0, Ordering::Release);
         if IsWindow(Some(hwnd)).as_bool() {
             let _ = DestroyWindow(hwnd);
         }
     }
 }
 
+/// Registers the callback that receives three-finger window-switcher events (called by the dock/shell host).
+pub fn set_handler(handler: Option<Box<dyn Fn(GestureEvent) + Send + Sync>>) {
+    let slot = HANDLER.get_or_init(|| parking_lot::Mutex::new(None));
+    *slot.lock() = handler;
+}
+
 pub fn set_enabled(enabled: bool) {
     if ENABLED.swap(enabled, Ordering::AcqRel) != enabled {
         GENERATION.fetch_add(1, Ordering::AcqRel);
     }
+    let thread = THREAD.get_or_init(|| parking_lot::Mutex::new(None));
+    let mut thread = thread.lock();
     if !enabled {
+        let hwnd = SINK_HWND.load(Ordering::Acquire);
+        if hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        if let Some(handle) = thread.take() {
+            let _ = handle.join();
+        }
         return;
     }
 
-    let thread = THREAD.get_or_init(|| parking_lot::Mutex::new(None));
-    let mut thread = thread.lock();
     if thread.as_ref().is_some_and(|thread| !thread.is_finished()) {
         return;
     }
@@ -562,7 +693,7 @@ pub fn set_enabled(enabled: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Contact, Frame, Navigation, SwipeRecognizer};
+    use super::{Contact, Frame, GestureEvent, SwipeRecognizer};
 
     fn frame(count: usize, x: f64, y: f64) -> Frame {
         Frame {
@@ -572,26 +703,68 @@ mod tests {
     }
 
     #[test]
-    fn three_finger_horizontal_swipes_switch_tabs_once_per_gesture() {
-        let mut recognizer = SwipeRecognizer::default();
-        assert_eq!(recognizer.on_frame(&frame(3, 10.0, 10.0)), None);
-        assert_eq!(recognizer.on_frame(&frame(3, -5.0, 10.0)), Some(Navigation::NextTab));
-        assert_eq!(recognizer.on_frame(&frame(3, -20.0, 10.0)), None);
-        assert_eq!(recognizer.on_frame(&frame(0, 0.0, 0.0)), None);
-        assert_eq!(recognizer.on_frame(&frame(3, 0.0, 10.0)), None);
-        assert_eq!(recognizer.on_frame(&frame(3, 20.0, 10.0)), Some(Navigation::PreviousTab));
+    fn three_finger_swipe_opens_steps_and_commits_on_lift() {
+        let mut r = SwipeRecognizer::default();
+        assert_eq!(r.on_frame(&frame(3, 0.0, 10.0)), None);
+        // Short move does not open
+        assert_eq!(r.on_frame(&frame(3, 8.0, 10.0)), None);
+        // Swipe right opens forward
+        assert_eq!(r.on_frame(&frame(3, 15.0, 10.0)), Some(GestureEvent::SwitcherOpen { backwards: false }));
+        // Continuing right steps forward
+        assert_eq!(r.on_frame(&frame(3, 29.0, 10.0)), Some(GestureEvent::SwitcherStep { backwards: false }));
+        // Sliding back left steps backwards
+        assert_eq!(r.on_frame(&frame(3, 15.0, 10.0)), Some(GestureEvent::SwitcherStep { backwards: true }));
+        // Transient drop to 2 fingers while lifting does not prematurely commit
+        assert_eq!(r.on_frame(&frame(2, 15.0, 10.0)), None);
+        // Full lift commits the highlighted window
+        assert_eq!(r.on_frame(&frame(0, 0.0, 0.0)), Some(GestureEvent::SwitcherChoose));
+        // Next gesture starts clean
+        assert_eq!(r.on_frame(&frame(0, 0.0, 0.0)), None);
     }
 
     #[test]
-    fn four_finger_horizontal_swipes_navigate_and_short_or_diagonal_motion_is_ignored() {
-        let mut recognizer = SwipeRecognizer::default();
-        assert_eq!(recognizer.on_frame(&frame(4, 10.0, 10.0)), None);
-        assert_eq!(recognizer.on_frame(&frame(4, 20.0, 10.0)), None);
-        assert_eq!(recognizer.on_frame(&frame(0, 0.0, 0.0)), None);
-        assert_eq!(recognizer.on_frame(&frame(4, 0.0, 10.0)), None);
-        assert_eq!(recognizer.on_frame(&frame(4, 15.0, 22.0)), None);
-        assert_eq!(recognizer.on_frame(&frame(0, 0.0, 0.0)), None);
-        assert_eq!(recognizer.on_frame(&frame(4, 0.0, 10.0)), None);
-        assert_eq!(recognizer.on_frame(&frame(4, 20.0, 10.0)), Some(Navigation::Back));
+    fn three_finger_swipe_left_opens_backwards_and_diagonal_is_ignored() {
+        let mut r = SwipeRecognizer::default();
+        assert_eq!(r.on_frame(&frame(3, 20.0, 10.0)), None);
+        assert_eq!(r.on_frame(&frame(3, 5.0, 22.0)), None);
+        assert_eq!(r.on_frame(&frame(0, 0.0, 0.0)), None);
+        assert_eq!(r.on_frame(&frame(3, 20.0, 10.0)), None);
+        assert_eq!(r.on_frame(&frame(3, 5.0, 10.0)), Some(GestureEvent::SwitcherOpen { backwards: true }));
+        assert_eq!(r.on_frame(&frame(0, 0.0, 0.0)), Some(GestureEvent::SwitcherChoose));
+    }
+
+    #[test]
+    fn four_finger_horizontal_swipes_navigate_once_per_gesture() {
+        let mut r = SwipeRecognizer::default();
+        assert_eq!(r.on_frame(&frame(4, 10.0, 10.0)), None);
+        assert_eq!(r.on_frame(&frame(4, 20.0, 10.0)), None);
+        assert_eq!(r.on_frame(&frame(0, 0.0, 0.0)), None);
+        assert_eq!(r.on_frame(&frame(4, 0.0, 10.0)), None);
+        assert_eq!(r.on_frame(&frame(4, 15.0, 22.0)), None);
+        assert_eq!(r.on_frame(&frame(0, 0.0, 0.0)), None);
+        assert_eq!(r.on_frame(&frame(4, 0.0, 10.0)), None);
+        assert_eq!(r.on_frame(&frame(4, 25.0, 10.0)), Some(GestureEvent::Back));
+        assert_eq!(r.on_frame(&frame(4, 45.0, 10.0)), None);
+        assert_eq!(r.on_frame(&frame(0, 0.0, 0.0)), None);
+        assert_eq!(r.on_frame(&frame(4, 30.0, 10.0)), None);
+        assert_eq!(r.on_frame(&frame(4, 10.0, 10.0)), Some(GestureEvent::Forward));
+    }
+
+    #[test]
+    fn three_finger_swipe_down_triggers_show_desktop_once_per_gesture() {
+        let mut r = SwipeRecognizer::default();
+        assert_eq!(r.on_frame(&frame(3, 10.0, 10.0)), None);
+        // Short downward movement does not fire
+        assert_eq!(r.on_frame(&frame(3, 10.0, 18.0)), None);
+        // Full downward swipe fires Show Desktop once
+        assert_eq!(r.on_frame(&frame(3, 10.0, 26.0)), Some(GestureEvent::ShowDesktop));
+        // Continuing down or drifting sideways before lifting does not open switcher or re-fire
+        assert_eq!(r.on_frame(&frame(3, 10.0, 40.0)), None);
+        assert_eq!(r.on_frame(&frame(3, 35.0, 40.0)), None);
+        // Lifting does not emit SwitcherChoose
+        assert_eq!(r.on_frame(&frame(0, 0.0, 0.0)), None);
+        // Upward swipe is ignored
+        assert_eq!(r.on_frame(&frame(3, 10.0, 30.0)), None);
+        assert_eq!(r.on_frame(&frame(3, 10.0, 10.0)), None);
     }
 }
