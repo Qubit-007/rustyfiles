@@ -1754,6 +1754,29 @@ fn select_in_open_folder(file: &std::path::Path, cx: &mut App) -> bool {
     false
 }
 
+/// Runs `f` on the window the integration API last saw in front (else the last one open; never an Open/Save picker). False when
+/// there is none.
+fn with_last_active_workspace(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)) -> bool {
+    let want = crate::integration::last_active_hwnd();
+    let mut pick = None;
+    for (handle, ws) in open_workspaces(cx).into_iter().rev() {
+        let Some(ws) = ws.upgrade() else { continue };
+        if ws.read(cx).picker.is_some() {
+            continue;
+        }
+        let hwnd = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window) as isize).unwrap_or(0);
+        let found = hwnd == want;
+        if found || pick.is_none() {
+            pick = Some((handle, ws));
+        }
+        if found {
+            break;
+        }
+    }
+    let Some((handle, ws)) = pick else { return false };
+    handle.update(cx, |_, window, cx| ws.update(cx, |w, cx| f(w, window, cx))).is_ok()
+}
+
 /// The `/select,` file of the first launch, picked up by the first window.
 pub static START_SELECT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -1959,6 +1982,32 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
     if let Some(page) = msg.strip_prefix(crate::settings_view::OPEN_PAGE_PREFIX) {
         crate::settings_view::open_place(crate::settings_nav::place_from_arg(page.trim()), cx);
         return show_settings(cx);
+    }
+    // `rustyfiles --navigate <path>` / `--find <text>` (integration API)
+    if let Some(path) = msg.strip_prefix(crate::integration::NAVIGATE_PREFIX) {
+        if !cx.global::<crate::settings::Settings>().integration_api {
+            return route_ipc_shown(path.to_string(), cx);
+        }
+        let (loc, select) = forwarded_launch(path, cx.global::<crate::settings::Settings>());
+        let done = with_last_active_workspace(cx, move |w, window, cx| {
+            w.navigate(loc, window, cx);
+            if let Some(name) = select {
+                w.active_view().update(cx, |v, cx| v.select_now(name, cx));
+            }
+            window.activate_window();
+        });
+        return done || route_ipc_shown(path.to_string(), cx);
+    }
+    if let Some(text) = msg.strip_prefix(crate::integration::FIND_PREFIX) {
+        if cx.global::<crate::settings::Settings>().integration_api {
+            let text = text.to_string();
+            with_last_active_workspace(cx, move |w, window, cx| {
+                let view = w.active_view();
+                window.activate_window();
+                view.update(cx, |v, cx| v.find_text(&text, window, cx));
+            });
+        }
+        return true;
     }
     if let Some(file) = msg.strip_prefix(SELECT_HERE_PREFIX) {
         if !select_in_open_folder(std::path::Path::new(file), cx) {
@@ -11588,7 +11637,18 @@ impl Render for Workspace {
         });
         // Taskbar title follows the active folder. With a plain hyphen, as Windows' own titles have ("Downloads - File Explorer");
         // the em dash was the odd one out on the taskbar and in Alt+Tab (discussion 861).
-        let title = format!("{} - rustyfiles", self.active_tab().read(cx).title(cx));
+        // With the integration API on, the full path of the folder (launchers read it from the title) and the file for tools
+        let full_path = if cx.global::<crate::settings::Settings>().integration_api {
+            self.active_tab().read(cx).location().path().map(|p| p.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        if let Some(p) = &full_path
+            && window.is_window_active()
+        {
+            crate::integration::publish(crate::look::window::hwnd_of(window) as isize, p);
+        }
+        let title = crate::integration::window_title(full_path.as_deref(), &self.active_tab().read(cx).title(cx));
         if title != self.last_title {
             window.set_window_title(&title);
             self.last_title = title;

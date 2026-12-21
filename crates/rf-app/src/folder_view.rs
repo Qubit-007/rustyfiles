@@ -8460,6 +8460,25 @@ impl FolderView {
         cx.notify();
     }
 
+    /// `rustyfiles --find <text>` (integration API): the list takes the keyboard and the first item whose name begins with the text
+    /// (else the first that contains it) is selected, as the type-ahead would. The type-ahead's own buffer is left alone, so keys
+    /// typed afterwards start a new word. False when nothing matches.
+    pub(crate) fn find_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        window.focus(&self.focus, cx);
+        let needle = rf_core::entry::fold_case(text.trim());
+        if needle.is_empty() {
+            return false;
+        }
+        let names: Vec<String> = self.visible.iter().map(|&ei| rf_core::entry::fold_case(self.entries[ei as usize].shown())).collect();
+        let Some(vi) = names.iter().position(|n| n.starts_with(&needle)).or_else(|| names.iter().position(|n| n.contains(&needle))) else {
+            return false;
+        };
+        self.select_only(vi);
+        self.reveal_item(vi);
+        cx.notify();
+        true
+    }
+
     pub(crate) fn clear_reselect(&mut self) {
         self.reselect = None;
         self.rename_after_load = false;

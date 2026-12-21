@@ -6969,6 +6969,13 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("\"rustyfiles --state\" açık pencereleri, sekmelerin klasörlerini ve seçimi JSON olarak yazar. Yalnızca bu Windows kullanıcısının programları okuyabilir; hiçbir şey değiştirilemez.")),
             sw("state-api", p, s.state_api, |s, v| s.state_api = v),
         ),
+        card(
+            p,
+            L::SquareTerminal,
+            t!("Diğer programlar rustyfiles'ı yönetebilsin"),
+            Some(t!("Etkin klasör %LOCALAPPDATA%\\rustyfiles\\active-folder.txt dosyasına yazılır ve pencere başlığında tam yol görünür; \"rustyfiles --navigate\", \"--find\", \"--print-active-folder\" Listary gibi başlatıcılar için çalışır.")),
+            sw("integration-api", p, s.integration_api, |s, v| s.integration_api = v),
+        ),
     ]);
     part_at(out.len(), Sub::Diagnostics);
     out.extend([

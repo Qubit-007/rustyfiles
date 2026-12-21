@@ -2662,6 +2662,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Ev", "Home"),
     ("Yıldız", "Star"),
     ("Betikler açık klasörleri okuyabilsin", "Let scripts read the open folders"),
+    ("Diğer programlar rustyfiles'ı yönetebilsin", "Let other programs drive rustyfiles"),
+    ("Etkin klasör %LOCALAPPDATA%\\rustyfiles\\active-folder.txt dosyasına yazılır ve pencere başlığında tam yol görünür; \"rustyfiles --navigate\", \"--find\", \"--print-active-folder\" Listary gibi başlatıcılar için çalışır.", "The active folder is written to %LOCALAPPDATA%\\rustyfiles\\active-folder.txt and the window title shows the full path; \"rustyfiles --navigate\", \"--find\" and \"--print-active-folder\" work for launchers such as Listary."),
     ("\"rustyfiles --state\" açık pencereleri, sekmelerin klasörlerini ve seçimi JSON olarak yazar. Yalnızca bu Windows kullanıcısının programları okuyabilir; hiçbir şey değiştirilemez.", "\"rustyfiles --state\" prints the open windows, their tabs' folders and the selection as JSON. Only programs of this Windows user can read it, and nothing can be changed through it."),
     ("Sağ taraf", "Right side"),
     ("Altındaki düğmeler araç çubuğunun sağında durur", "The buttons below it stand at the right of the toolbar"),

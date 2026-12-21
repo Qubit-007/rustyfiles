@@ -1751,6 +1751,9 @@ pub struct Settings {
     /// Settings › Advanced › "Let scripts read the open folders": `rustyfiles --state` answers with the open windows' tabs, folders
     /// and selection (issue 690). Off by default.
     pub state_api: bool,
+    /// Settings › Advanced › "Let other programs drive rustyfiles": the active folder in a file and the window title, and the
+    /// `--navigate`/`--find` commands for launchers such as Listary (see integration.rs). Off by default.
+    pub integration_api: bool,
     pub single_click: ClickPref,
     pub open_folders_in_new_tab: bool,
     pub confirm_delete: DeletePref,
@@ -2660,6 +2663,7 @@ impl Default for Settings {
             show_overlays: true,
             show_checkboxes: false,
             state_api: false,
+            integration_api: false,
             single_click: ClickPref::Never,
             open_folders_in_new_tab: false,
             confirm_delete: DeletePref::PermanentOnly,

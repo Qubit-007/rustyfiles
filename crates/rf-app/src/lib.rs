@@ -25,6 +25,7 @@ mod actions;
 mod admin_helper;
 mod torrent_choice;
 mod state_api;
+mod integration;
 mod convert_audio;
 mod convert_cli;
 mod convert_defaults;
@@ -1188,6 +1189,13 @@ pub fn main() {
     // `--state`: the running rustyfiles' open folders and selection as JSON, when the user has allowed it (issue 690; see state_api)
     if std::env::args().nth(1).as_deref() == Some("--state") {
         std::process::exit(state_api::cli_main());
+    }
+    // `--print-active-folder`, `--navigate`, `--find`, `--run-as-admin`: the commands for launchers such as Listary (see integration)
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if let Some(code) = integration::cli_main(&args) {
+            std::process::exit(code);
+        }
     }
     // `convert <files...> --to <format>`: the converter from a terminal or a script, no window (see convert_cli)
     if std::env::args().nth(1).as_deref() == Some(convert_cli::ARG) {
